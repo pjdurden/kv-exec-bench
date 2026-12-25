@@ -174,9 +174,10 @@ def extract_json_object(text: str):
 
 
 def score_tool_call(df: pd.DataFrame) -> dict:
-    """Score tool/function calling, per task, with four nested metrics from lenient to strict.
+    """Score tool/function calling, per task, with five nested metrics from lenient to strict.
 
-    * json_valid   - a JSON object could be extracted from the output
+    * json_valid   - a JSON object could be extracted from the output (any object, e.g. an echoed schema)
+    * call_shape   - it looks like a call: a string `name` and an object `arguments`
     * name_match   - the selected tool name is correct
     * schema_valid - name_match, and the arguments validate against the tool's JSON Schema
     * args_exact   - name_match, and the arguments exactly equal the gold arguments
@@ -185,7 +186,8 @@ def score_tool_call(df: pd.DataFrame) -> dict:
     """
     scores = {}
     for task, df_task in df.groupby("task"):
-        agg = {"json_valid": 0, "name_match": 0, "schema_valid": 0, "args_exact": 0, "name_substring": 0}
+        metrics = ("json_valid", "call_shape", "name_match", "schema_valid", "args_exact", "name_substring")
+        agg = dict.fromkeys(metrics, 0)
         n = len(df_task)
         for _, row in df_task.iterrows():
             spec = json.loads(row["answer"])  # {"name", "arguments", "schema"}
@@ -196,6 +198,9 @@ def score_tool_call(df: pd.DataFrame) -> dict:
             if not isinstance(call, dict):
                 continue
             agg["json_valid"] += 1
+            if not (isinstance(call.get("name"), str) and isinstance(call.get("arguments"), dict)):
+                continue
+            agg["call_shape"] += 1
             if call.get("name") != spec["name"]:
                 continue  # the gold schema says nothing about a call to another tool
             agg["name_match"] += 1

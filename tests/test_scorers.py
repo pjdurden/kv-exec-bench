@@ -33,7 +33,8 @@ def _tool_row(predicted, name="get_weather", arguments=None, schema=None):
 def test_tool_call_perfect():
     df = pd.DataFrame([_tool_row('{"name": "get_weather", "arguments": {"city": "Paris"}}')])
     s = scorers.score_tool_call(df)["tool_call"]
-    assert s == {"json_valid": 1.0, "name_match": 1.0, "schema_valid": 1.0, "args_exact": 1.0, "name_substring": 1.0}
+    assert set(s) == {"json_valid", "call_shape", "name_match", "schema_valid", "args_exact", "name_substring"}
+    assert set(s.values()) == {1.0}
 
 
 def test_tool_call_trailing_prose_still_parses():
@@ -134,6 +135,13 @@ def test_tool_call_broken_call_is_not_rescued_by_its_arguments(broken):
 
 def test_extract_json_object_skips_malformed_then_finds_next():
     assert scorers.extract_json_object('use {x} like: {"a": {"b": 1}}') == {"a": {"b": 1}}
+
+
+def test_echoed_schema_is_json_but_not_a_call():
+    # seen from Llama-3.2-1B under Knorm 0.75: the model recites the catalog instead of calling a tool
+    df = pd.DataFrame([_tool_row('1. get_weather\n   parameters (JSON Schema): {"city": {"type": "string"}}')])
+    s = scorers.score_tool_call(df)["tool_call"]
+    assert s["json_valid"] == 1.0 and s["call_shape"] == 0.0
 
 
 def test_tool_call_metrics_are_nested():

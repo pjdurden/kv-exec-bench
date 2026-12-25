@@ -23,7 +23,7 @@ press in kvpress works.
 
 `tool_call` picks one tool from a long shared catalog (that catalog is the context the press
 compresses) and emits a single JSON call. the call is parsed and validated against the tool's JSON
-schema. no code runs. four nested metrics, lenient to strict: `json_valid`, `name_match`, `schema_valid`,
+schema. no code runs. five nested metrics, lenient to strict: `json_valid`, `call_shape`, `name_match`, `schema_valid`,
 `args_exact`.
 
 `code_exec` completes a HumanEval function and scores unit-test pass@1. this one executes model
@@ -57,7 +57,8 @@ read it with these limits:
 - **n = 9 requests, one model, one run.** 0.78 → 0.33 is 7/9 → 3/9 (Fisher exact p = 0.15).
 - **the numbers predate two scorer fixes.** the old scorer could take the inner `arguments` object of a
   broken call as "the call" (inflating `json_valid`), and could count `schema_valid` for a call to the
-  wrong tool. raw outputs were not kept, so the table is not rescored; the sweep now has `--raw-out`.
+  wrong tool. `json_valid` also accepts any object, such as an echoed schema; `call_shape` is the new
+  "is it a call at all" check. raw outputs were not kept, so the table is not rescored; the sweep now has `--raw-out`.
 - **`code_exec` pass@1 = 0 says nothing about the model.** the old scorer pasted chat-style answers
   (prose + a fenced block) into the program verbatim, always a SyntaxError. Qwen reports
   [35.4 on HumanEval](https://qwenlm.github.io/blog/qwen2.5-llm/) for this model. fixed, not yet rerun.
