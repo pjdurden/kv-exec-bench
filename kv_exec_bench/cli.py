@@ -44,6 +44,7 @@ def main(argv=None):
     p.add_argument("--ratios", type=_csv_list, help="sweep: comma-separated compression ratios")
     p.add_argument("--tasks", type=_csv_list, help="sweep: comma-separated tasks (tool_call,code_exec)")
     p.add_argument("--out", default=None, help="sweep: path to write the results CSV")
+    p.add_argument("--raw-out", default=None, help="sweep: append raw model outputs to this JSONL file")
     args = p.parse_args(argv)
 
     if args.benchmark == "sweep":
@@ -54,6 +55,7 @@ def main(argv=None):
             tasks=args.tasks,
             limit=args.limit,
             device=args.device,
+            raw_path=args.raw_out,
         )
         df_out = pd.DataFrame(rows)
         if args.out:

@@ -4,11 +4,10 @@
 """Executable-correctness scorers for generation under KV-cache compression.
 
 The KV-compression eval suites in common use (RULER, LongBench, Loogle, InfiniteBench, NIAH, and the
-math sets) only ever score token/string overlap, retrieval hits, or an extracted answer. None of them
-check whether the generated output actually *runs* or whether a generated tool call is *well-formed*.
-That is a real blind spot for KV compression: substring and boxed-answer metrics can sit flat while a
-compressed cache quietly breaks structured generation — one dropped token in a function body, or a
-malformed `arguments` object, fails hard but barely moves string_match.
+math sets) mostly score token/string overlap, retrieval hits, or an extracted answer, not whether the
+generated output actually *runs* or whether a generated tool call is *well-formed*. The hypothesis is
+that such metrics can sit flat while a compressed cache quietly breaks structured generation: one
+dropped token in a function body, or a malformed `arguments` object, fails hard but barely moves them.
 
 This module is the scoring half of that benchmark. Both scorers take a DataFrame whose rows carry the
 prompt the model completed (`context`), the model output (`predicted_answer`), and a JSON reference
@@ -21,6 +20,7 @@ prompt the model completed (`context`), the model output (`predicted_answer`), a
 import difflib
 import json
 import os
+import re
 import subprocess
 import sys
 import tempfile
@@ -78,10 +78,31 @@ def run_program(program: str, timeout: int = TIMEOUT_SECONDS) -> bool:
             return False
 
 
+_FENCE = re.compile(r"```[^\n`]*\n(.*?)(?:```|\Z)", re.DOTALL)
+# Top-level text that ends a HumanEval function body (the stop sequences of Chen et al., 2021).
+_BODY_END = re.compile(r"\n(?=class |def |#|if |print\(|```)")
+
+
+def extract_code(completion: str, entry_point: str) -> str:
+    """Return the code part of a completion.
+
+    Chat models answer a HumanEval prompt with prose around a fenced block that restates the whole
+    function; pasting that verbatim after the prompt is always a SyntaxError. Use the fenced block that
+    defines `entry_point` (else the first one). An unfenced, indented completion is a function body: cut
+    it at the first top-level statement, so a truncated follow-on function cannot fail a correct answer.
+    """
+    blocks = _FENCE.findall(completion)
+    if blocks:
+        return next((b for b in blocks if re.search(rf"^\s*def {re.escape(entry_point)}\b", b, re.M)), blocks[0])
+    if completion.lstrip("\n")[:1].isspace():
+        return _BODY_END.split(completion, maxsplit=1)[0]
+    return completion
+
+
 def _build_program(row: pd.Series) -> str:
     """Assemble a runnable program from the prompt, the completion, and the reference tests."""
     spec = json.loads(row["answer"])
-    completion = row["predicted_answer"] or ""
+    completion = extract_code(row["predicted_answer"] or "", spec["entry_point"])
     return f"{row['context']}{completion}\n\n{spec['test']}\n\ncheck({spec['entry_point']})\n"
 
 
@@ -117,13 +138,15 @@ def score_code_exec(df: pd.DataFrame) -> dict:
 
 
 def extract_json_object(text: str):
-    """Return the first balanced top-level JSON object in `text`, or None.
+    """Return the first parseable outermost JSON object in `text`, or None.
 
     Scans brace depth (ignoring braces inside strings) so trailing prose after the call doesn't break
-    parsing, then json.loads the candidate span.
+    parsing, then json.loads the candidate span. A malformed or unclosed object is skipped whole: its
+    inner objects are never returned, or a broken call would count as valid through its `arguments`.
     """
     start = text.find("{")
     while start != -1:
+        end = len(text)  # an unclosed object runs to the end of the text
         depth, in_str, esc = 0, False, False
         for i in range(start, len(text)):
             c = text[i]
@@ -144,8 +167,9 @@ def extract_json_object(text: str):
                     try:
                         return json.loads(text[start : i + 1])
                     except json.JSONDecodeError:
-                        break  # malformed; try the next opening brace
-        start = text.find("{", start + 1)
+                        end = i + 1
+                        break  # malformed; try the next brace after it
+        start = text.find("{", end)
     return None
 
 
@@ -154,8 +178,10 @@ def score_tool_call(df: pd.DataFrame) -> dict:
 
     * json_valid   - a JSON object could be extracted from the output
     * name_match   - the selected tool name is correct
-    * schema_valid - the arguments validate against the tool's JSON Schema (shape/types/required)
-    * args_exact   - the arguments exactly equal the gold arguments (right values too)
+    * schema_valid - name_match, and the arguments validate against the tool's JSON Schema
+    * args_exact   - name_match, and the arguments exactly equal the gold arguments
+
+    `name_substring` is the string-overlap anchor: the gold tool name appears anywhere in the output.
     """
     scores = {}
     for task, df_task in df.groupby("task"):
@@ -170,7 +196,9 @@ def score_tool_call(df: pd.DataFrame) -> dict:
             if not isinstance(call, dict):
                 continue
             agg["json_valid"] += 1
-            agg["name_match"] += int(call.get("name") == spec["name"])
+            if call.get("name") != spec["name"]:
+                continue  # the gold schema says nothing about a call to another tool
+            agg["name_match"] += 1
             args = call.get("arguments")
             try:
                 jsonschema.validate(args, spec["schema"])

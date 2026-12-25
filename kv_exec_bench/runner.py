@@ -15,7 +15,7 @@ from typing import Optional
 import pandas as pd
 
 
-def build_press(press_name: str, compression_ratio: float):
+def build_press(press_name: str, compression_ratio: float, seed: int = 0):
     """Instantiate a KVPress press by name, or return None for `none`/empty (no compression)."""
     if not press_name or press_name.lower() == "none":
         return None
@@ -27,7 +27,10 @@ def build_press(press_name: str, compression_ratio: float):
     except AttributeError as e:  # pragma: no cover - user input
         available = sorted(n for n in dir(kvpress) if n.endswith("Press"))
         raise ValueError(f"Unknown press {press_name!r}. Available: {', '.join(available)}") from e
-    return press_cls(compression_ratio=compression_ratio)
+    press = press_cls(compression_ratio=compression_ratio)
+    if hasattr(press, "seed"):
+        press.seed = seed  # RandomPress is unseeded by default, so its rows would not reproduce
+    return press
 
 
 def run(

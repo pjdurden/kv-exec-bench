@@ -7,6 +7,8 @@ into a DataFrame / CSV for plotting. `run_fn` is injectable so tests can stand i
 The uncompressed `none` baseline is always run once per (model, task) regardless of `ratios`.
 """
 
+import json
+
 from .datasets import build_code_exec_df, build_tool_call_df
 from .runner import run
 from .scorers import score_code_exec, score_code_string, score_tool_call
@@ -33,6 +35,16 @@ def _score(task, df):
     return merged
 
 
+def _save_raw(raw_path, model, press, ratio, df):
+    """Append raw outputs as JSON lines, so a scorer change can be re-applied without regenerating."""
+    if raw_path is None:
+        return
+    with open(raw_path, "a") as f:
+        for i, (_, r) in enumerate(df.iterrows()):
+            rec = {"model": model, "press": press, "compression_ratio": ratio, "task": r["task"], "row": i}
+            f.write(json.dumps({**rec, "predicted_answer": r["predicted_answer"]}) + "\n")
+
+
 def _emit(rows, model, press, ratio, scored):
     for task, metrics in scored.items():
         for metric, value in metrics.items():
@@ -49,16 +61,18 @@ def _emit(rows, model, press, ratio, scored):
                 )
 
 
-def run_sweep(models, presses, ratios, tasks, run_fn=run, limit=None, device=None):
+def run_sweep(models, presses, ratios, tasks, run_fn=run, limit=None, device=None, raw_path=None):
     """Run the full grid and return a list of tidy metric-row dicts."""
     rows = []
     for model in models:
         for task in tasks:
             base_df = _build(task, limit)
             done = run_fn(base_df, model=model, press_name="none", compression_ratio=0.0, device=device)
+            _save_raw(raw_path, model, "none", 0.0, done)
             _emit(rows, model, "none", 0.0, _score(task, done))
             for press in presses:
                 for ratio in ratios:
                     out = run_fn(base_df, model=model, press_name=press, compression_ratio=ratio, device=device)
+                    _save_raw(raw_path, model, press, ratio, out)
                     _emit(rows, model, press, ratio, _score(task, out))
     return rows
