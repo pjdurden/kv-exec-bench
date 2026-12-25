@@ -22,9 +22,9 @@
 
 \begin{abstract}
 KV-cache compression methods are evaluated almost exclusively with metrics that score token or
-string overlap, retrieval hits, or an extracted final answer. None of the widely used long-context
-suites check whether generated output actually \emph{runs}, or whether a generated tool call is
-\emph{well-formed}. We argue this is a systematic blind spot: lexical and retrieval metrics can stay
+string overlap, retrieval hits, or an extracted final answer. The widely used long-context
+suites do not check whether generated output actually \emph{runs}, or whether a generated tool call is
+\emph{well-formed}. We argue this can be a blind spot: lexical and retrieval metrics can stay
 flat while a compressed cache quietly breaks structured generation, because a single dropped or
 garbled token fails a unit test or schema check but barely moves a substring score. We introduce
 \textbf{kv-exec-bench}, a small open benchmark that measures the two missing quantities, code
@@ -32,9 +32,9 @@ unit-test pass@1 and tool-call JSON-Schema validity, under KV compression. The b
 top of NVIDIA's \texttt{kvpress} as a dependency, so any press works without modification. In a
 deliberately small, CPU-only study on a 0.5B model we observe the predicted divergence on tool
 calling: for the best-behaved presses, the rate of \emph{parseable} tool calls stays at $100\%$ across
-compression ratios while the rate of \emph{schema-valid} calls falls by half or more. A parse-only or
-string-only metric would score this regime as nearly lossless. (The code task floors at this model
-size and is released for use at scale.) We release the benchmark and all code under Apache-2.0 and
+compression ratios while the rate of \emph{schema-valid} calls falls from $7/9$ to $3/9$. A parse-only
+metric would score this regime as nearly lossless; our string anchor would not, since it falls about
+as far as schema validity. (The code task gave no usable signal here.) We release the benchmark and all code under Apache-2.0 and
 frame this as a measurement-gap report plus a reusable benchmark, not a large-scale empirical study.
 \end{abstract}
 
@@ -64,9 +64,9 @@ This paper makes three contributions:
   \item \textbf{C2 (the benchmark).} We release \texttt{kv-exec-bench}, which measures code unit-test
   pass@1 and tool-call JSON-Schema validity under any \texttt{kvpress}~\cite{nvidia2024kvpress} press,
   with eval-grade execution isolation for the code task.
-  \item \textbf{C3 (a demonstration).} In a small, CPU-only study we show the predicted divergence:
-  string-overlap anchors stay high as the compression ratio rises while executable and structured
-  metrics collapse.
+  \item \textbf{C3 (a demonstration).} In a small, CPU-only study a parse-only check stays high for the
+  best presses as the compression ratio rises while schema validity falls. The string anchor does not
+  stay high.
 \end{itemize}
 
 We are explicit about scale. All experiments here run on a single laptop-class CPU
@@ -86,9 +86,10 @@ and others as interchangeable presses; we build on it directly so the benchmark 
 
 \paragraph{How compression is evaluated.} The suites above
 \cite{hsieh2024ruler,bai2024longbench,zhang2024inftybench,kamradt2023niah} dominate KV-compression
-evaluation. Every metric they expose is a string-overlap, retrieval, or extracted-answer score. To
-our knowledge none reports whether generated programs execute correctly or whether generated tool
-calls validate against a schema. That is the gap we target.
+evaluation, mostly with string-overlap, retrieval, or extracted-answer scores. Executable correctness
+has been measured before: ZipCache~\cite{he2024zipcache} and KVFundaBench~\cite{kvfundabench2025}
+report HumanEval under KV compression. We have not found schema validation of tool calls in this
+setting, and that is the gap we target.
 
 \paragraph{Code and tool-call evaluation.} Functional-correctness evaluation is standard outside the
 compression literature: HumanEval~\cite{chen2021humaneval} and MBPP~\cite{austin2021mbpp} score
@@ -135,7 +136,8 @@ PyTorch CPU build, and no GPU. This bounds the study to small models and a small
 state this as the primary limitation rather than hide it.
 
 \paragraph{Models.} We evaluate \texttt{Qwen2.5-0.5B-Instruct}~\cite{qwen2.5}, the largest model that
-fits comfortably in this machine's memory for full-precision CPU inference. Larger models from the
+fits comfortably in this machine's memory. The pipeline used the library default precision, which for
+this checkpoint is bfloat16. Larger models from the
 same family (1.5B and up) did not fit alongside the working set, which is itself a consequence of the
 single-box constraint.
 
@@ -158,8 +160,8 @@ slice of ten HumanEval problems.
   \caption{\texttt{tool\_call} on Qwen2.5-0.5B-Instruct, averaged over the five presses. A shallow
   well-formedness check (\texttt{json\_valid}: did the model emit a parseable tool call?) stays high as
   the compression ratio rises, while \texttt{schema\_valid} (are the call's arguments actually valid
-  for the tool?) collapses. A string-only or parse-only evaluation would report this regime as nearly
-  lossless.}
+  for the tool?) collapses. The string anchor \texttt{name\_substring} is not shown; it falls to $0.22$
+  of its uncompressed value, close to \texttt{schema\_valid}.}
   \label{fig:contrast}
 \end{figure}
 
@@ -167,7 +169,8 @@ slice of ten HumanEval problems.
 
 Figure~\ref{fig:contrast} shows the central result. Averaged over all five presses,
 \texttt{json\_valid} retains $0.58$ of its uncompressed value at compression ratio $0.75$, while
-\texttt{schema\_valid} retains only $0.20$. The model keeps producing things that parse as tool calls;
+\texttt{schema\_valid} retains only $0.20$. The string anchor \texttt{name\_substring} retains $0.22$:
+it lags \texttt{schema\_valid} at ratio $0.5$ ($0.60$ against $0.29$) but has fallen as far by $0.75$. The model keeps producing things that parse as tool calls;
 those calls are increasingly wrong.
 
 The per-press breakdown (Table~\ref{tab:perpress}) is sharper. For the two best-behaved presses,
@@ -175,8 +178,9 @@ The per-press breakdown (Table~\ref{tab:perpress}) is sharper. For the two best-
 ratio: every output is a parseable tool call. Yet over the same ratios \texttt{schema\_valid} falls
 from $0.78$ (uncompressed) to $0.33$, and the strictest metric \texttt{args\_exact} (exact argument
 match, not shown) falls to $0$ for most presses by ratio $0.5$. A parse-rate metric would score these
-presses at or near $100\%$ success precisely where a third to two-thirds of the tool calls have become
-semantically invalid. \texttt{SnapKV} behaves similarly (\texttt{json\_valid} $\approx 1.0$,
+presses at $100\%$ success at ratio $0.75$, where six of nine calls are schema-invalid (two of nine
+already are without compression). With nine requests, $7/9$ against $3/9$ is not statistically
+significant (Fisher exact $p = 0.15$). \texttt{SnapKV} behaves similarly (\texttt{json\_valid} $\approx 1.0$,
 \texttt{schema\_valid} $0.44 \to 0.11$). \texttt{StreamingLLM} collapses entirely on this model
 (\texttt{json\_valid} $=0$ from ratio $0.25$), and \texttt{Random} degrades quickly as expected of a
 floor; we report both rather than hide the outliers.
@@ -201,7 +205,7 @@ floor; we report both rather than hide the outliers.
   \caption{Per-press \texttt{tool\_call} on Qwen2.5-0.5B-Instruct. The uncompressed baseline is
   \texttt{json\_valid}$=1.00$, \texttt{schema\_valid}$=0.78$. For \texttt{Knorm} and
   \texttt{ExpectedAttention}, \texttt{json\_valid} stays at $1.00$ across all ratios while
-  \texttt{schema\_valid} falls by half or more: well-formedness is preserved, correctness is not.}
+  \texttt{schema\_valid} falls from $0.78$ to $0.33$.}
   \label{tab:perpress}
 \end{table}
 
@@ -210,10 +214,10 @@ floor; we report both rather than hide the outliers.
 On the ten-problem HumanEval slice, Qwen2.5-0.5B-Instruct scores \texttt{pass@1}$=0$ even uncompressed,
 so compression cannot make it worse and the task yields no contrast at this model size (the string
 anchor \texttt{edit\_sim} is likewise near zero, $\approx 0.08$, because the small instruct model
-emits prose-wrapped rather than canonical completions). We report this honestly: the \texttt{code\_exec}
-harness runs, executes, and scores correctly, but a 0.5B model on a CPU is too weak to produce a
-meaningful executable-correctness signal. Demonstrating the \texttt{code\_exec} contrast requires a
-capable code model on a GPU, which we leave as the immediate follow-up. The benchmark is released with
+emits prose-wrapped rather than canonical completions). This zero is not evidence about the model. The
+scorer used for this run pasted the completion into the test program verbatim, so any answer wrapped in
+prose or a code fence was a syntax error; the model's authors report $35.4$ on HumanEval. The scorer now
+extracts the code. Rerunning this task is the immediate follow-up. The benchmark is released with
 both tasks.
 
 \section{Discussion and Limitations}
@@ -239,8 +243,8 @@ correctness departs from what string metrics would suggest.
 
 KV-cache compression is validated with instruments that cannot see the damage it is most likely to
 cause to structured generation. \texttt{kv-exec-bench} supplies the missing instruments, code pass@1
-and tool-call schema validity, on top of \texttt{kvpress}. Even a small CPU-only study shows string
-anchors holding while executable correctness drops. We hope the benchmark makes executable
+and tool-call schema validity, on top of \texttt{kvpress}. A small CPU-only study shows a
+parse-only check holding while schema validity drops; it does not show string anchors holding. We hope the benchmark makes executable
 correctness a routine axis when reporting KV-compression results.
 
 \paragraph{Availability.} Code and benchmark: \url{https://github.com/pjdurden/kv-exec-bench} (Apache-2.0).

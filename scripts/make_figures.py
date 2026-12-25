@@ -4,8 +4,8 @@
 
 The results CSV has columns: model, press, compression_ratio, task, metric, value.
 
-The contrast figure is the paper's core claim: a 'standard' string metric stays high across
-compression ratios while an executable/structured metric collapses. At each ratio we average over
+The contrast figure tests the paper's core question: does a 'standard' metric stay high across
+compression ratios while an executable/structured metric collapses? At each ratio we average over
 presses; the ratio-0 point is the uncompressed baseline.
 """
 
@@ -34,8 +34,8 @@ def make_contrast_figure(df, task, standard_metric, exec_metric, out_path):
         md = df[df.model == model]
         std = _mean_by_ratio(md, task, standard_metric)
         exe = _mean_by_ratio(md, task, exec_metric)
-        ax.plot(std.index, std.values, marker="o", label=f"{standard_metric} (string)")
-        ax.plot(exe.index, exe.values, marker="s", label=f"{exec_metric} (exec/struct)")
+        ax.plot(std.index, std.values, marker="o", label=standard_metric)
+        ax.plot(exe.index, exe.values, marker="s", label=exec_metric)
         ax.set_title(model)
         ax.set_xlabel("compression ratio")
         ax.set_ylabel("score")
@@ -73,13 +73,15 @@ def main(argv=None):
     args = p.parse_args(argv)
 
     df = pd.read_csv(args.csv)
-    # tool_call: json_valid (shallow well-formedness anchor) vs schema_valid (real correctness).
+    # tool_call: json_valid (parse check) and name_substring (string anchor), each vs schema_valid.
     if (df.task == "tool_call").any():
-        make_contrast_figure(
-            df, "tool_call", "json_valid", "schema_valid", os.path.join(args.out, "contrast_tool_call.png")
-        )
-        print("\ntool_call divergence (retention at max ratio):")
-        print(divergence_table(df[df.task == "tool_call"], "json_valid", "schema_valid").to_string(index=False))
+        for anchor, png in (
+            ("json_valid", "contrast_tool_call.png"),
+            ("name_substring", "contrast_tool_call_string.png"),
+        ):
+            make_contrast_figure(df, "tool_call", anchor, "schema_valid", os.path.join(args.out, png))
+            print(f"\ntool_call divergence, {anchor} vs schema_valid (retention at max ratio):")
+            print(divergence_table(df[df.task == "tool_call"], anchor, "schema_valid").to_string(index=False))
     # code_exec: edit_sim (string anchor) vs pass@1 (executable).
     code_tasks = df[df.task != "tool_call"]["task"].unique()
     for t in code_tasks:
